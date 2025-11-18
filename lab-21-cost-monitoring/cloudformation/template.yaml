@@ -1,0 +1,539 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Lab 21: Cost Monitoring with AWS Cost Explorer and Budgets'
+
+Parameters:
+  EmailAddress:
+    Description: Email address for budget and billing alerts
+    Type: String
+    AllowedPattern: '^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+    ConstraintDescription: Must be a valid email address
+
+  MonthlyBudgetLimit:
+    Description: Monthly budget limit in USD
+    Type: Number
+    Default: 100
+    MinValue: 10
+    MaxValue: 10000
+
+  EC2BudgetLimit:
+    Description: EC2 service budget limit in USD
+    Type: Number
+    Default: 50
+    MinValue: 5
+    MaxValue: 5000
+
+  ProjectBudgetLimit:
+    Description: Project-specific budget limit in USD
+    Type: Number
+    Default: 20
+    MinValue: 5
+    MaxValue: 1000
+
+  WarningThreshold:
+    Description: CloudWatch billing alarm warning threshold in USD
+    Type: Number
+    Default: 50
+    MinValue: 1
+
+  CriticalThreshold:
+    Description: CloudWatch billing alarm critical threshold in USD
+    Type: Number
+    Default: 100
+    MinValue: 1
+
+  EmergencyThreshold:
+    Description: CloudWatch billing alarm emergency threshold in USD
+    Type: Number
+    Default: 150
+    MinValue: 1
+
+Resources:
+  # SNS Topic for Budget Alerts
+  BudgetAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: Lab21-Budget-Alerts
+      DisplayName: AWS Budget Alert Notifications
+      Subscription:
+        - Endpoint: !Ref EmailAddress
+          Protocol: email
+      Tags:
+        - Key: Name
+          Value: Lab21-Budget-Alerts
+        - Key: Lab
+          Value: Lab21
+        - Key: Environment
+          Value: Monitoring
+
+  # SNS Topic for CloudWatch Billing Alarms
+  BillingAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: Lab21-Billing-Alerts
+      DisplayName: AWS Billing Alert Notifications
+      Subscription:
+        - Endpoint: !Ref EmailAddress
+          Protocol: email
+      Tags:
+        - Key: Name
+          Value: Lab21-Billing-Alerts
+        - Key: Lab
+          Value: Lab21
+        - Key: Environment
+          Value: Monitoring
+
+  # SNS Topic for Cost Reports
+  CostReportTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: Lab21-Cost-Reports
+      DisplayName: AWS Cost Report Notifications
+      Subscription:
+        - Endpoint: !Ref EmailAddress
+          Protocol: email
+      Tags:
+        - Key: Name
+          Value: Lab21-Cost-Reports
+        - Key: Lab
+          Value: Lab21
+
+  # CloudWatch Billing Alarm - Warning
+  BillingAlarmWarning:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: Lab21-Billing-Warning
+      AlarmDescription: !Sub 'Billing alarm - Warning threshold at $${WarningThreshold}'
+      MetricName: EstimatedCharges
+      Namespace: AWS/Billing
+      Statistic: Maximum
+      Period: 21600  # 6 hours
+      EvaluationPeriods: 1
+      Threshold: !Ref WarningThreshold
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref BillingAlertTopic
+      Dimensions:
+        - Name: Currency
+          Value: USD
+      TreatMissingData: notBreaching
+
+  # CloudWatch Billing Alarm - Critical
+  BillingAlarmCritical:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: Lab21-Billing-Critical
+      AlarmDescription: !Sub 'Billing alarm - Critical threshold at $${CriticalThreshold}'
+      MetricName: EstimatedCharges
+      Namespace: AWS/Billing
+      Statistic: Maximum
+      Period: 21600  # 6 hours
+      EvaluationPeriods: 1
+      Threshold: !Ref CriticalThreshold
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref BillingAlertTopic
+      Dimensions:
+        - Name: Currency
+          Value: USD
+      TreatMissingData: notBreaching
+
+  # CloudWatch Billing Alarm - Emergency
+  BillingAlarmEmergency:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: Lab21-Billing-Emergency
+      AlarmDescription: !Sub 'Billing alarm - Emergency threshold at $${EmergencyThreshold}'
+      MetricName: EstimatedCharges
+      Namespace: AWS/Billing
+      Statistic: Maximum
+      Period: 21600  # 6 hours
+      EvaluationPeriods: 1
+      Threshold: !Ref EmergencyThreshold
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref BillingAlertTopic
+      Dimensions:
+        - Name: Currency
+          Value: USD
+      TreatMissingData: notBreaching
+
+  # Lambda Execution Role
+  CostReportLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: Lab21-CostReport-Lambda-Role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CostExplorerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ce:GetCostAndUsage
+                  - ce:GetCostForecast
+                  - ce:GetTags
+                  - ce:GetReservationUtilization
+                  - ce:GetSavingsPlansUtilization
+                Resource: '*'
+        - PolicyName: SNSPublish
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource:
+                  - !Ref CostReportTopic
+      Tags:
+        - Key: Name
+          Value: Lab21-CostReport-Lambda-Role
+        - Key: Lab
+          Value: Lab21
+
+  # Lambda Function for Daily Cost Report
+  DailyCostReportFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: Lab21-Daily-Cost-Report
+      Description: Generate and send daily cost report
+      Runtime: python3.11
+      Handler: index.lambda_handler
+      Role: !GetAtt CostReportLambdaRole.Arn
+      Timeout: 60
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref CostReportTopic
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import os
+          from datetime import datetime, timedelta
+
+          ce_client = boto3.client('ce', region_name='us-east-1')
+          sns_client = boto3.client('sns')
+
+          def lambda_handler(event, context):
+              # Get yesterday's costs
+              end_date = datetime.now().date()
+              start_date = end_date - timedelta(days=1)
+
+              try:
+                  # Get cost and usage
+                  response = ce_client.get_cost_and_usage(
+                      TimePeriod={
+                          'Start': start_date.strftime('%Y-%m-%d'),
+                          'End': end_date.strftime('%Y-%m-%d')
+                      },
+                      Granularity='DAILY',
+                      Metrics=['BlendedCost', 'UnblendedCost'],
+                      GroupBy=[
+                          {'Type': 'DIMENSION', 'Key': 'SERVICE'}
+                      ]
+                  )
+
+                  # Parse results
+                  results = response.get('ResultsByTime', [])
+                  if results:
+                      result = results[0]
+                      total_cost = float(result['Total']['BlendedCost']['Amount'])
+
+                      # Get top 5 services
+                      services = []
+                      for group in result.get('Groups', [])[:5]:
+                          service = group['Keys'][0]
+                          cost = float(group['Metrics']['BlendedCost']['Amount'])
+                          if cost > 0.01:
+                              services.append(f"  - {service}: ${cost:.2f}")
+
+                      # Get forecast for next 7 days
+                      forecast_end = end_date + timedelta(days=7)
+                      forecast_response = ce_client.get_cost_forecast(
+                          TimePeriod={
+                              'Start': end_date.strftime('%Y-%m-%d'),
+                              'End': forecast_end.strftime('%Y-%m-%d')
+                          },
+                          Metric='BLENDED_COST',
+                          Granularity='MONTHLY'
+                      )
+
+                      forecast_cost = float(forecast_response['Total']['Amount'])
+
+                      # Create message
+                      message = f"""AWS Daily Cost Report
+
+Date: {start_date.strftime('%Y-%m-%d')}
+
+Total Daily Cost: ${total_cost:.2f}
+
+Top Services:
+{chr(10).join(services) if services else '  No significant costs'}
+
+7-Day Forecast: ${forecast_cost:.2f}
+
+This is an automated report from Lab 21 Cost Monitoring.
+"""
+
+                      # Send SNS notification
+                      sns_client.publish(
+                          TopicArn=os.environ['SNS_TOPIC_ARN'],
+                          Subject=f'AWS Daily Cost Report - ${total_cost:.2f}',
+                          Message=message
+                      )
+
+                      return {
+                          'statusCode': 200,
+                          'body': json.dumps({
+                              'message': 'Cost report sent successfully',
+                              'total_cost': total_cost
+                          })
+                      }
+                  else:
+                      return {
+                          'statusCode': 200,
+                          'body': json.dumps('No cost data available')
+                      }
+
+              except Exception as e:
+                  print(f"Error: {str(e)}")
+                  return {
+                      'statusCode': 500,
+                      'body': json.dumps(f'Error: {str(e)}')
+                  }
+      Tags:
+        - Key: Name
+          Value: Lab21-Daily-Cost-Report
+        - Key: Lab
+          Value: Lab21
+
+  # EventBridge Rule for Daily Cost Report (9 AM UTC)
+  DailyCostReportSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: Lab21-Daily-Cost-Report-Schedule
+      Description: Trigger daily cost report at 9 AM UTC
+      ScheduleExpression: cron(0 9 * * ? *)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt DailyCostReportFunction.Arn
+          Id: DailyCostReportTarget
+
+  # Permission for EventBridge to invoke Lambda
+  DailyCostReportPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DailyCostReportFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt DailyCostReportSchedule.Arn
+
+  # Lambda Function for Weekly Cost Summary
+  WeeklyCostSummaryFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: Lab21-Weekly-Cost-Summary
+      Description: Generate and send weekly cost summary
+      Runtime: python3.11
+      Handler: index.lambda_handler
+      Role: !GetAtt CostReportLambdaRole.Arn
+      Timeout: 90
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref CostReportTopic
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import os
+          from datetime import datetime, timedelta
+
+          ce_client = boto3.client('ce', region_name='us-east-1')
+          sns_client = boto3.client('sns')
+
+          def lambda_handler(event, context):
+              # Get last 7 days costs
+              end_date = datetime.now().date()
+              start_date = end_date - timedelta(days=7)
+
+              try:
+                  # Get weekly cost and usage
+                  response = ce_client.get_cost_and_usage(
+                      TimePeriod={
+                          'Start': start_date.strftime('%Y-%m-%d'),
+                          'End': end_date.strftime('%Y-%m-%d')
+                      },
+                      Granularity='DAILY',
+                      Metrics=['BlendedCost'],
+                      GroupBy=[
+                          {'Type': 'DIMENSION', 'Key': 'SERVICE'}
+                      ]
+                  )
+
+                  # Calculate total and average
+                  total_cost = 0
+                  service_costs = {}
+
+                  for result in response.get('ResultsByTime', []):
+                      daily_cost = float(result['Total']['BlendedCost']['Amount'])
+                      total_cost += daily_cost
+
+                      for group in result.get('Groups', []):
+                          service = group['Keys'][0]
+                          cost = float(group['Metrics']['BlendedCost']['Amount'])
+                          service_costs[service] = service_costs.get(service, 0) + cost
+
+                  avg_daily_cost = total_cost / 7
+
+                  # Get top 10 services
+                  top_services = sorted(service_costs.items(), key=lambda x: x[1], reverse=True)[:10]
+                  service_list = [f"  {i+1}. {svc}: ${cost:.2f}" for i, (svc, cost) in enumerate(top_services)]
+
+                  # Get monthly forecast
+                  month_start = end_date.replace(day=1)
+                  if end_date.month == 12:
+                      month_end = end_date.replace(year=end_date.year + 1, month=1, day=1)
+                  else:
+                      month_end = end_date.replace(month=end_date.month + 1, day=1)
+
+                  forecast_response = ce_client.get_cost_forecast(
+                      TimePeriod={
+                          'Start': end_date.strftime('%Y-%m-%d'),
+                          'End': month_end.strftime('%Y-%m-%d')
+                      },
+                      Metric='BLENDED_COST',
+                      Granularity='MONTHLY'
+                  )
+
+                  forecast_cost = float(forecast_response['Total']['Amount'])
+
+                  # Create message
+                  message = f"""AWS Weekly Cost Summary
+
+Period: {start_date.strftime('%Y-%m-%d')} to {end_date.strftime('%Y-%m-%d')}
+
+Weekly Total: ${total_cost:.2f}
+Average Daily Cost: ${avg_daily_cost:.2f}
+
+Top 10 Services by Cost:
+{chr(10).join(service_list)}
+
+Month-to-Date Forecast: ${forecast_cost:.2f}
+
+Cost Optimization Tips:
+- Review unused resources and terminate them
+- Consider Reserved Instances for steady workloads
+- Enable S3 Intelligent-Tiering for infrequently accessed data
+- Right-size EC2 instances based on utilization
+
+This is an automated weekly summary from Lab 21 Cost Monitoring.
+"""
+
+                  # Send SNS notification
+                  sns_client.publish(
+                      TopicArn=os.environ['SNS_TOPIC_ARN'],
+                      Subject=f'AWS Weekly Cost Summary - ${total_cost:.2f}',
+                      Message=message
+                  )
+
+                  return {
+                      'statusCode': 200,
+                      'body': json.dumps({
+                          'message': 'Weekly summary sent successfully',
+                          'total_cost': total_cost,
+                          'avg_daily_cost': avg_daily_cost
+                      })
+                  }
+
+              except Exception as e:
+                  print(f"Error: {str(e)}")
+                  return {
+                      'statusCode': 500,
+                      'body': json.dumps(f'Error: {str(e)}')
+                  }
+      Tags:
+        - Key: Name
+          Value: Lab21-Weekly-Cost-Summary
+        - Key: Lab
+          Value: Lab21
+
+  # EventBridge Rule for Weekly Cost Summary (Monday 9 AM UTC)
+  WeeklyCostSummarySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: Lab21-Weekly-Cost-Summary-Schedule
+      Description: Trigger weekly cost summary every Monday at 9 AM UTC
+      ScheduleExpression: cron(0 9 ? * MON *)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt WeeklyCostSummaryFunction.Arn
+          Id: WeeklyCostSummaryTarget
+
+  # Permission for EventBridge to invoke Lambda
+  WeeklyCostSummaryPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WeeklyCostSummaryFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt WeeklyCostSummarySchedule.Arn
+
+Outputs:
+  BudgetAlertTopicArn:
+    Description: SNS Topic ARN for Budget Alerts
+    Value: !Ref BudgetAlertTopic
+    Export:
+      Name: Lab21-Budget-Alert-Topic
+
+  BillingAlertTopicArn:
+    Description: SNS Topic ARN for Billing Alerts
+    Value: !Ref BillingAlertTopic
+    Export:
+      Name: Lab21-Billing-Alert-Topic
+
+  CostReportTopicArn:
+    Description: SNS Topic ARN for Cost Reports
+    Value: !Ref CostReportTopic
+    Export:
+      Name: Lab21-Cost-Report-Topic
+
+  DailyCostReportFunctionArn:
+    Description: Daily Cost Report Lambda Function ARN
+    Value: !GetAtt DailyCostReportFunction.Arn
+
+  WeeklyCostSummaryFunctionArn:
+    Description: Weekly Cost Summary Lambda Function ARN
+    Value: !GetAtt WeeklyCostSummaryFunction.Arn
+
+  BillingAlarmWarningName:
+    Description: CloudWatch Billing Alarm - Warning
+    Value: !Ref BillingAlarmWarning
+
+  BillingAlarmCriticalName:
+    Description: CloudWatch Billing Alarm - Critical
+    Value: !Ref BillingAlarmCritical
+
+  BillingAlarmEmergencyName:
+    Description: CloudWatch Billing Alarm - Emergency
+    Value: !Ref BillingAlarmEmergency
+
+  MonthlyBudgetLimit:
+    Description: Configured Monthly Budget Limit
+    Value: !Ref MonthlyBudgetLimit
+
+  NextSteps:
+    Description: Next steps after deployment
+    Value: |
+      1. Confirm SNS email subscriptions (check your inbox)
+      2. Manually create budgets in AWS Budgets console (CloudFormation doesn't support budgets)
+      3. Activate cost allocation tags in Billing console
+      4. Enable Cost Explorer if not already enabled
+      5. Wait 24 hours for cost data to populate

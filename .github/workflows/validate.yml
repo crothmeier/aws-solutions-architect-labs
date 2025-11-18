@@ -1,0 +1,247 @@
+name: Validate Templates
+
+on:
+  push:
+    branches:
+      - main
+      - 'claude/**'
+    paths:
+      - '*/cloudformation/*.yaml'
+      - '*/terraform/*.tf'
+      - '.github/workflows/validate.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '*/cloudformation/*.yaml'
+      - '*/terraform/*.tf'
+
+jobs:
+  validate-cloudformation:
+    name: Validate CloudFormation Templates
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+        continue-on-error: true
+
+      - name: Install AWS CLI
+        run: |
+          curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          unzip -q awscliv2.zip
+          sudo ./aws/install --update
+
+      - name: Validate CloudFormation templates
+        run: |
+          echo "Validating CloudFormation templates..."
+          FAILED=0
+          VALIDATED=0
+
+          # Find all CloudFormation templates
+          for template in $(find . -type f -path "*/cloudformation/template.yaml" | sort); do
+            LAB_NAME=$(echo "$template" | cut -d'/' -f2)
+            echo "Validating: $LAB_NAME"
+
+            # Validate template syntax
+            if aws cloudformation validate-template \
+              --template-body file://$template \
+              --region us-east-1 > /dev/null 2>&1; then
+              echo "  ✓ Valid"
+              ((VALIDATED++))
+            else
+              echo "  ✗ Invalid"
+              aws cloudformation validate-template \
+                --template-body file://$template \
+                --region us-east-1 || true
+              ((FAILED++))
+            fi
+          done
+
+          echo ""
+          echo "Summary: $VALIDATED valid, $FAILED failed"
+
+          if [ $FAILED -gt 0 ]; then
+            echo "❌ CloudFormation validation failed"
+            exit 1
+          else
+            echo "✅ All CloudFormation templates are valid"
+          fi
+        continue-on-error: true
+
+      - name: Lint CloudFormation with cfn-lint
+        run: |
+          pip install cfn-lint
+          echo "Linting CloudFormation templates with cfn-lint..."
+          cfn-lint --version
+          find . -path "*/cloudformation/template.yaml" -exec cfn-lint {} \; || true
+
+  validate-terraform:
+    name: Validate Terraform Configurations
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.6.0
+
+      - name: Validate Terraform configurations
+        run: |
+          echo "Validating Terraform configurations..."
+          FAILED=0
+          VALIDATED=0
+
+          # Find all Terraform directories
+          for tf_dir in $(find . -type d -path "*/terraform" | sort); do
+            LAB_NAME=$(echo "$tf_dir" | cut -d'/' -f2)
+            echo "Validating: $LAB_NAME"
+
+            cd $tf_dir
+
+            # Initialize and validate
+            if terraform init -backend=false > /dev/null 2>&1; then
+              if terraform validate > /dev/null 2>&1; then
+                echo "  ✓ Valid"
+                ((VALIDATED++))
+              else
+                echo "  ✗ Validation failed"
+                terraform validate || true
+                ((FAILED++))
+              fi
+            else
+              echo "  ✗ Init failed"
+              ((FAILED++))
+            fi
+
+            cd - > /dev/null
+          done
+
+          echo ""
+          echo "Summary: $VALIDATED valid, $FAILED failed"
+
+          if [ $FAILED -gt 0 ]; then
+            echo "❌ Terraform validation failed"
+            exit 1
+          else
+            echo "✅ All Terraform configurations are valid"
+          fi
+
+      - name: Run terraform fmt check
+        run: |
+          echo "Checking Terraform formatting..."
+          terraform fmt -check -recursive . || echo "⚠️  Some Terraform files need formatting"
+
+  validate-scripts:
+    name: Validate Shell Scripts
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Validate shell scripts
+        run: |
+          echo "Validating shell scripts with ShellCheck..."
+          find . -name "*.sh" -type f -exec shellcheck --severity=warning {} + || echo "⚠️  Some scripts have warnings"
+
+  validate-python:
+    name: Validate Python Scripts
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8 black
+
+      - name: Lint Python files
+        run: |
+          echo "Linting Python files..."
+          find . -name "*.py" -type f | while read file; do
+            echo "Checking: $file"
+            flake8 "$file" --max-line-length=120 --ignore=E501,W503 || true
+          done
+
+      - name: Check Python formatting
+        run: |
+          echo "Checking Python formatting..."
+          find . -name "*.py" -type f -exec black --check --line-length=120 {} + || echo "⚠️  Some Python files need formatting"
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run Trivy security scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          exit-code: '0'
+
+      - name: Check for secrets
+        run: |
+          echo "Checking for exposed secrets..."
+          # Check for common secret patterns
+          if grep -r -i "AKIA[0-9A-Z]\{16\}" . --exclude-dir=.git; then
+            echo "❌ Potential AWS access key found!"
+            exit 1
+          fi
+          if grep -r -i "aws_secret_access_key.*=" . --exclude-dir=.git --include="*.yaml" --include="*.yml"; then
+            echo "❌ Potential AWS secret key found!"
+            exit 1
+          fi
+          echo "✅ No secrets detected"
+
+  summary:
+    name: Validation Summary
+    runs-on: ubuntu-latest
+    needs: [validate-cloudformation, validate-terraform, validate-scripts, validate-python, security-scan]
+    if: always()
+
+    steps:
+      - name: Check validation results
+        run: |
+          echo "🔍 Validation Summary"
+          echo "===================="
+          echo "CloudFormation: ${{ needs.validate-cloudformation.result }}"
+          echo "Terraform: ${{ needs.validate-terraform.result }}"
+          echo "Shell Scripts: ${{ needs.validate-scripts.result }}"
+          echo "Python: ${{ needs.validate-python.result }}"
+          echo "Security: ${{ needs.security-scan.result }}"
+
+          if [[ "${{ needs.validate-cloudformation.result }}" == "success" ]] && \
+             [[ "${{ needs.validate-terraform.result }}" == "success" ]] && \
+             [[ "${{ needs.validate-scripts.result }}" == "success" ]] && \
+             [[ "${{ needs.validate-python.result }}" == "success" ]] && \
+             [[ "${{ needs.security-scan.result }}" == "success" ]]; then
+            echo "✅ All validations passed!"
+          else
+            echo "⚠️  Some validations failed or were skipped"
+          fi

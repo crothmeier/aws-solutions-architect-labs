@@ -1,0 +1,66 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+terraform.tfvars
+*.tfvars
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+*.egg-info/
+.pytest_cache/
+
+# AWS
+.aws/
+credentials
+config
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Cost estimation outputs
+*cost-estimate.json
+cost-summary.txt
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# Node modules (if any)
+node_modules/
+
+# CloudFormation package outputs
+packaged-*.yaml
+
+# SSH keys
+*.pem
+*.key
+
+# Backup files
+*.bak
+*.backup
+
+# Lab-specific ignores
+lab-*/.deployment-id
+lab-*/outputs.json
